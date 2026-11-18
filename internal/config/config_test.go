@@ -599,6 +599,9 @@ func TestDefaultExcludesApplyWithoutConfig(t *testing.T) {
 	if !c.IsExcluded("plugins/plugin-directory-cache-v2.json") || !c.IsExcluded("plugins/plugin-catalog-cache.json") {
 		t.Error("plugin directory caches should be excluded by default")
 	}
+	if !c.IsExcluded("plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json") {
+		t.Error("each device's plugin store should be excluded by default")
+	}
 	if c.IsExcluded("plugins/cache/ponytail/ponytail/5.3.2/plugin.json") || c.IsExcluded("plugins/known_marketplaces.json") {
 		t.Error("installed plugins and the catalog list must still sync")
 	}

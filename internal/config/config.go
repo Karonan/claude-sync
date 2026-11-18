@@ -379,12 +379,14 @@ func DesktopSessionsDirPath() string {
 // re-downloads plugin catalogs from plugins/known_marketplaces.json and keeps
 // downloaded copies of the plugin directory in the *-cache files; the Claude
 // app keeps plugins from your claude.ai account in plugins/synced. All of them
-// are rewritten on every refresh.
+// are rewritten on every refresh. plugins/store holds each device's own plugin
+// bookkeeping (queued usage rows), which the app rewrites on its own.
 var DefaultExcludes = []string{
 	"plugins/marketplaces/**",
 	"plugins/synced/**",
 	"plugins/plugin-directory-cache-v2.json",
 	"plugins/plugin-catalog-cache.json",
+	"plugins/store/**",
 }
 
 // IsExcluded returns true if the given relative path matches DefaultExcludes or any exclude pattern.

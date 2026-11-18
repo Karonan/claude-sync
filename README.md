@@ -216,6 +216,7 @@ Never synced:
 - `plugins/marketplaces/` (built in): plugin catalogs. Claude Code downloads them itself from the sources in `plugins/known_marketplaces.json`, and each refresh rewrites hundreds of files.
 - `plugins/synced/` (built in): plugins from your claude.ai account, which the Claude app downloads and updates on each device itself.
 - `plugins/plugin-directory-cache-v2.json` and `plugins/plugin-catalog-cache.json` (built in): Claude Code's downloaded copies of the online plugin directory, refreshed on each device.
+- `plugins/store/` (built in): each device's own plugin bookkeeping, such as usage records waiting to be sent. Claude Code rewrites it on its own, so syncing it only caused conflicts.
 
 Installed plugins (`settings.json`, `plugins/installed_plugins.json`, `plugins/cache/`) still sync.
 - `.conflict.<timestamp>` copies: they stay on the device that made them.
