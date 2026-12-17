@@ -321,6 +321,8 @@ func (s *Syncer) Pull(ctx context.Context) (*SyncResult, error) {
 		return nil, fmt.Errorf("failed to get local files: %w", err)
 	}
 
+	moved := s.movedChats(ctx, localFiles, remoteFiles)
+
 	// Build list of files to download
 	type downloadTask struct {
 		localPath string
@@ -335,9 +337,10 @@ func (s *Syncer) Pull(ctx context.Context) (*SyncResult, error) {
 		shouldDownload := false
 
 		if !localExists {
-			// A chat deleted in the desktop app stays deleted; push removes it from remote.
-			// (One whose note arrives in this same pull is removed by removeDeletedChats.)
-			shouldDownload = !s.isDeletedChatFile(localPath)
+			// A chat deleted in the desktop app stays deleted, and one moved to another
+			// folder here stays moved; push removes the old copy from remote.
+			// (A chat whose delete note arrives in this same pull is removed by removeDeletedChats.)
+			shouldDownload = !s.isDeletedChatFile(localPath) && !s.movedChatFile(localPath, moved)
 		} else if stateFile != nil {
 			// Check if remote changed since the version we last synced
 			if stateFile.RemoteChanged(remoteObj.LastModified) {
@@ -589,7 +592,8 @@ const (
 // doing anything.
 const knownMarketplacesPath = "plugins/known_marketplaces.json"
 
-// compareTranscript compares a .jsonl file on this device with its remote copy.
+// compareTranscript compares a .jsonl file on this device with a remote copy:
+// its own, or for a moved chat (movedChats) the one left in its old folder.
 // Transcripts only grow, so when one side holds every line of the other,
 // keeping that side loses nothing. Both are compared with paths in remote form,
 // ignoring the bookkeeping lines Claude Code writes on its own (session
@@ -882,6 +886,8 @@ func (s *Syncer) PreviewPull(ctx context.Context) (*PullPreview, error) {
 		return nil, fmt.Errorf("failed to get local files: %w", err)
 	}
 
+	moved := s.movedChats(ctx, localFiles, remoteFiles)
+
 	// Analyze each remote file
 	for localPath, remoteObj := range remoteFiles {
 		localInfo, localExists := localFiles[localPath]
@@ -899,8 +905,8 @@ func (s *Syncer) PreviewPull(ctx context.Context) (*PullPreview, error) {
 		}
 
 		if !localExists {
-			if s.isDeletedChatFile(localPath) {
-				continue // pull leaves deleted chats deleted
+			if s.isDeletedChatFile(localPath) || s.movedChatFile(localPath, moved) {
+				continue // pull leaves deleted chats deleted and moved chats moved
 			}
 			// New file from remote
 			fp.RemoteOnly = true
@@ -1068,6 +1074,44 @@ func ChatID(relPath string) (project, id string, ok bool) {
 		id, _, _ = strings.Cut(id, ".")
 	}
 	return parts[1], id, chatIDRe.MatchString(id)
+}
+
+// movedChats returns the chats ("project/id") whose old copy pull must not
+// restore. Claude Code moves a chat's files to another project folder when the
+// chat enters a worktree; restored, the old copy is the one the desktop app
+// opens, hiding everything said since. A chat counts as moved when this device
+// synced its transcript, the transcript is gone from that folder, and a
+// transcript of the same chat in another folder here holds every line of the
+// remote copy, so leaving that copy out loses nothing. Push then removes it.
+func (s *Syncer) movedChats(ctx context.Context, localFiles map[string]os.FileInfo, remoteFiles map[string]storage.ObjectInfo) map[string]bool {
+	isTranscript := func(p, project, id string) bool { return p == "projects/"+project+"/"+id+".jsonl" }
+	here := map[string][]string{} // chat id -> its transcripts on this device
+	for p := range localFiles {
+		if project, id, ok := ChatID(p); ok && isTranscript(p, project, id) {
+			here[id] = append(here[id], p)
+		}
+	}
+	moved := map[string]bool{}
+	for p, obj := range remoteFiles {
+		project, id, ok := ChatID(p)
+		if _, local := localFiles[p]; !ok || local || !isTranscript(p, project, id) || s.state.GetFile(p) == nil {
+			continue
+		}
+		for _, other := range here[id] {
+			if s.compareTranscript(ctx, other, obj) == transcriptLocalAhead {
+				moved[project+"/"+id] = true
+				break
+			}
+		}
+	}
+	return moved
+}
+
+// movedChatFile reports whether relPath belongs to a chat in moved and this
+// device synced it before: a file it never had still comes down.
+func (s *Syncer) movedChatFile(relPath string, moved map[string]bool) bool {
+	project, id, ok := ChatID(relPath)
+	return ok && moved[project+"/"+id] && s.state.GetFile(relPath) != nil
 }
 
 // nameChats sets Title on pending entries that belong to a chat: the name it

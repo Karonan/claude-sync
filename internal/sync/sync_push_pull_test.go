@@ -1088,3 +1088,89 @@ func TestPullConflictOnlyWhenTranscriptsDiverge(t *testing.T) {
 		})
 	}
 }
+
+// Claude Code moves a chat's files to the worktree's project folder when the
+// chat enters a worktree. Pull must not put the old copy back, even after
+// another device uploaded it again, or the desktop app opens that copy instead
+// of the moved one. If the remote copy has a message the moved one lacks, pull
+// still restores it, so nothing is lost.
+func TestPullLeavesMovedChatMoved(t *testing.T) {
+	const (
+		id    = "f972a2c9-feaf-4a19-87d4-b0575c8d9e52"
+		old   = "projects/repo/" + id + ".jsonl"
+		side  = "projects/repo/" + id + "/subagents/agent-a.jsonl"
+		moved = "projects/repo-wt/" + id + ".jsonl"
+		m1    = `{"type":"user","uuid":"u1","message":{"content":"hi"}}` + "\n"
+		m2    = `{"type":"user","uuid":"u2","message":{"content":"in the worktree"}}` + "\n"
+		m3    = `{"type":"user","uuid":"u3","message":{"content":"on the other device"}}` + "\n"
+		cost  = `{"type":"cost-state","totalDuration":5}` + "\n"
+	)
+	cases := []struct {
+		name, remote string
+		wantRestored bool
+	}{
+		{"moved copy holds the remote one", m1 + cost, false},
+		{"remote has a message the moved copy lacks", m1 + m3, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			ctx := context.Background()
+
+			writeFile(t, env.claudeDir, old, m1)
+			writeFile(t, env.claudeDir, side, "agent")
+			if _, err := env.syncer.Push(ctx); err != nil {
+				t.Fatalf("Push failed: %v", err)
+			}
+			// The chat enters a worktree and goes on in the moved copy
+			for _, p := range []string{old, side} {
+				if err := os.Remove(filepath.Join(env.claudeDir, filepath.FromSlash(p))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, env.claudeDir, moved, m1+m2)
+			// Another device uploads its copy of the old file again
+			encrypted, _ := env.syncer.encryptor.Encrypt([]byte(tc.remote))
+			if err := env.store.Upload(ctx, env.syncer.remoteKey(old), encrypted); err != nil {
+				t.Fatal(err)
+			}
+
+			preview, err := env.syncer.PreviewPull(ctx)
+			if err != nil {
+				t.Fatalf("PreviewPull failed: %v", err)
+			}
+			listed := map[string]bool{}
+			for _, fp := range preview.WouldDownload {
+				listed[fp.Path] = true
+			}
+			if _, err := env.syncer.Pull(ctx); err != nil {
+				t.Fatalf("Pull failed: %v", err)
+			}
+			for _, p := range []string{old, side} {
+				_, err := os.Stat(filepath.Join(env.claudeDir, filepath.FromSlash(p)))
+				if restored := err == nil; restored != tc.wantRestored {
+					t.Errorf("%s restored = %v, want %v", p, restored, tc.wantRestored)
+				}
+				if listed[p] != tc.wantRestored {
+					t.Errorf("preview lists %s = %v, want %v", p, listed[p], tc.wantRestored)
+				}
+			}
+			if got := readFile(t, env.claudeDir, moved); got != m1+m2 {
+				t.Errorf("moved copy changed: %q", got)
+			}
+
+			if tc.wantRestored {
+				return
+			}
+			if _, err := env.syncer.Push(ctx); err != nil {
+				t.Fatalf("Push failed: %v", err)
+			}
+			if _, err := env.store.Head(ctx, env.syncer.remoteKey(old)); err == nil {
+				t.Error("push left the old copy in remote")
+			}
+			if _, err := env.store.Head(ctx, env.syncer.remoteKey(moved)); err != nil {
+				t.Errorf("push did not upload the moved copy: %v", err)
+			}
+		})
+	}
+}
